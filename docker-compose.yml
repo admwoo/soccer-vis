@@ -1,0 +1,89 @@
+# docker-compose.yml
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: soccer_analytics
+      POSTGRES_USER: dev_user
+      POSTGRES_PASSWORD: dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      # Where Postgresql stores data inside container, data persists between container restarts
+      - postgres_data:/var/lib/postgresql/data
+      # Auto-run schema and data files on first startup
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./database/data.sql:/docker-entrypoint-initdb.d/02-data.sql
+    
+    # other containers on same network can talk to this one, API can reach Postgresql by postgres
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dev_user -d manutd_analytics"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    # lightweight Linux distribution (small, fast)
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    # builds from Dockerfile in durrent directory
+    build: .
+    ports:
+      - "8000:8000"
+    # api container can reach other containrs by service names
+    environment:
+      - DATABASE_URL=postgresql://dev_user:dev_password@postgres:5432/soccer_analytics
+      - REDIS_URL=redis://redis:6379
+      - FBREF_RATE_LIMIT=6
+      - API_DEBUG=true
+    # waits for postgres and redis to be healthy
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # maps entire project folder into containers /app
+    # live reloading: changed code instantly available in container
+    volumes:
+      - .:/app
+      - ./logs:/app/logs
+    networks:
+      - app-network
+    # run FastAPI app with live reloading
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Uncomment when you're ready for frontend development
+  # frontend:
+  #   build:
+  #     context: ./frontend
+  #     dockerfile: ../infrastructure/docker/frontend.Dockerfile
+  #   ports:
+  #     - "3000:3000"
+  #   volumes:
+  #     - ./frontend:/app
+  #     - /app/node_modules
+  #   environment:
+  #     - REACT_APP_API_URL=http://localhost:8000
+  #   networks:
+  #     - app-network
+
+volumes:
+  postgres_data:
+
+networks:
+  app-network:
+    driver: bridge
